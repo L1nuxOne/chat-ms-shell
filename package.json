@@ -1,0 +1,15 @@
+{
+  "name": "chat-ms-shell",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Electron shell for ChatGPT with EventSource throttling, hide-while-streaming, overlay, and trim.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "postinstall": "echo 'If Electron download fails, set ELECTRON_MIRROR or use a VPN.'"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0"
+  }
+}
