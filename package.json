@@ -7,9 +7,18 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron .",
+    "dev:debug": "set DEBUG_CMS=1&& electron .",
+    "test": "node tests/run-tests.js",
+    "test:ui": "npx playwright test --project=electron",
     "postinstall": "echo 'If Electron download fails, set ELECTRON_MIRROR or use a VPN.'"
   },
   "devDependencies": {
-    "electron": "^31.0.0"
+    "@playwright/test": "^1.45.0",
+    "electron": "^31.7.7"
+  },
+  "dependencies": {
+    "electron-store": "^10.1.0",
+    "highlight.js": "^11.11.1",
+    "marked": "^16.2.1"
   }
 }

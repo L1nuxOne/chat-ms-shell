@@ -1,0 +1,211 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Chat — Now</title>
+  <link rel="stylesheet" href="vendor/github-dark.min.css">
+  <script src="vendor/marked.min.js"></script>
+  <script src="vendor/highlight.min.js"></script>
+  <style>
+    :root { color-scheme: dark light;
+      --bg:#0f1115; --fg:#e6e6e6; --muted:#8b8b8b; --border:#2a2f3a;
+      --lbg:#ffffff; --lfg:#111111; --lmuted:#666; --lborder:#dadada;
+    }
+    @media (prefers-color-scheme: light) {
+      :root { --bg:var(--lbg); --fg:var(--lfg); --muted:var(--lmuted); --border:var(--lborder); }
+    }
+    html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+      font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+    .wrap { height:100%; display:flex; flex-direction:column; }
+    .bar { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid var(--border); user-select:none; }
+    .dot { width:8px; height:8px; border-radius:50%; background:#22c55e; box-shadow:0 0 0 2px rgba(34,197,94,.15); }
+    .muted { color:var(--muted); font-size:12px; margin-left:auto; }
+    .content { padding:14px 16px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-size:15px; }
+    .content pre { background:rgba(255,255,255,.04); border:1px solid var(--border); border-radius:10px; padding:10px; overflow:auto; }
+    button { background:transparent; color:var(--fg); border:1px solid var(--border); border-radius:8px; padding:4px 8px; cursor:pointer; }
+    button:hover { background:rgba(255,255,255,.06); }
+    textarea#prompt { background: transparent; color: var(--fg); border:1px solid var(--border); border-radius:8px; padding:8px; }
+    textarea#prompt:focus { outline: none; box-shadow: 0 0 0 2px rgba(56,189,248,.3); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="bar">
+      <div id="dot" class="dot" title="Streaming"></div>
+      <strong>Latest answer</strong>
+      <div class="toolbar" style="display:flex;gap:8px;margin-left:8px;align-items:center">
+        <label style="font-size:12px;color:var(--muted)">Font</label>
+        <input id="fs" type="range" min="12" max="22" value="15" />
+        <span id="fsval" class="muted">15px</span>
+        <button id="copy">Copy</button>
+      </div>
+      <span id="status" class="muted" style="margin-left:auto">waiting…</span>
+    </div>
+    <div id="content" class="content"></div>
+    <div class="composer" style="display:flex; gap:8px; padding:8px 10px; border-top:1px solid var(--border);">
+      <textarea id="prompt" placeholder="Type your prompt… (Ctrl+Enter to send)" rows="2" style="flex:1; resize:vertical;"></textarea>
+      <button id="send">Send</button>
+    </div>
+  </div>
+  <script>
+    const dot = document.getElementById('dot');
+    const status = document.getElementById('status');
+    const content = document.getElementById('content');
+    const copyBtn = document.getElementById('copy');
+    const fs = document.getElementById('fs');
+    const fsVal = document.getElementById('fsval');
+
+    let lastText = '';
+    let streaming = false;
+    let idleTimer;
+    let expectNew = true;
+    let chunks = [];
+    let liveCoalesce = null;
+    let finalizeTimer = null;
+    let currentGen = 0;
+    const STREAM_CAP = 1000000;
+
+    function mdRender(text) {
+      if (!window.__markedReady) {
+        marked.setOptions({
+          gfm: true,
+          breaks: true,
+          headerIds: false,
+          mangle: false,
+          highlight(code, lang) {
+            try { if (lang && hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang }).value; } catch {}
+            try { return hljs.highlightAuto(code).value; } catch { return code; }
+          }
+        });
+        window.__markedReady = true;
+      }
+      const safe = String(text || '').replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '');
+      content.innerHTML = marked.parse(safe);
+      content.querySelectorAll('a[href]').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+    }
+
+    function writeLive(){
+      const joined = chunks.join('');
+      content.textContent = joined.length > STREAM_CAP ? joined.slice(-STREAM_CAP) : joined;
+    }
+    function scheduleLiveWrite(){ if (liveCoalesce) return; liveCoalesce = setTimeout(()=>{ liveCoalesce=null; writeLive(); }, 16); }
+    function scheduleIdleFinalize(){ if (finalizeTimer) clearTimeout(finalizeTimer); finalizeTimer = setTimeout(()=> finalizePretty(), 1200); }
+    function finalizePretty(){
+      if (streaming === false && expectNew === true) return;
+      streaming = false;
+      dot.style.background = '#6b7280';
+      status.textContent = 'idle';
+      setTimeout(()=>{
+        const full = chunks.join('');
+        try {
+          if (window.marked) {
+            marked.setOptions({ gfm:true, breaks:true, headerIds:false, mangle:false,
+              highlight(code,lang){ try{ if(lang && hljs.getLanguage(lang)) return hljs.highlight(code,{language:lang}).value; return hljs.highlightAuto(code).value; } catch { return code; } }
+            });
+            const safe = full.replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi,'');
+            content.innerHTML = marked.parse(safe);
+            content.querySelectorAll('a[href]').forEach(a=>{ a.target='_blank'; a.rel='noopener noreferrer'; });
+          } else {
+            content.textContent = full;
+          }
+          status.textContent = 'ready';
+          expectNew = true;
+        } catch { content.textContent = full; }
+      }, 20);
+    }
+
+    copyBtn.onclick = async () => {
+      try { await navigator.clipboard.writeText(lastText); status.textContent = 'copied'; }
+      catch { status.textContent = 'copy failed'; }
+      setTimeout(() => status.textContent = streaming ? 'streaming…' : 'idle', 1000);
+    };
+
+    function applyFS(px){ content.style.fontSize = px + 'px'; fs.value = px; fsVal.textContent = px + 'px'; }
+    (async () => {
+      try {
+        const saved = await window.cmsNow.getSetting('nowFontSize');
+        const size = Math.min(22, Math.max(12, Number(saved||15)));
+        applyFS(size);
+      } catch {
+        applyFS(15);
+      }
+    })();
+    fs.oninput = async () => {
+      const size = Math.min(22, Math.max(12, Number(fs.value||15)));
+      applyFS(size);
+      try { await window.cmsNow.setSetting('nowFontSize', size); } catch {}
+    };
+
+    window.addEventListener('keydown', async (e) => {
+      if (!(e.ctrlKey && e.altKey)) return;
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const cur = parseInt((content.style.fontSize||'15px'), 10) || 15;
+        const next = Math.min(22, Math.max(12, cur + (e.key === 'ArrowUp' ? 1 : -1)));
+        applyFS(next);
+        try { await window.cmsNow.setSetting('nowFontSize', next); } catch {}
+      }
+    });
+
+    window.cmsNow.onUpdate(({ text, done }) => {
+      lastText = text || '';
+      mdRender(lastText);
+      streaming = !done;
+      dot.style.background = streaming ? '#22c55e' : '#6b7280';
+      status.textContent = streaming ? 'streaming…' : 'idle';
+      if (idleTimer) clearTimeout(idleTimer);
+      if (!streaming) idleTimer = setTimeout(() => { status.textContent = 'ready'; }, 1200);
+    });
+
+    // RAW streaming: use plain text during stream, prettify once done
+    window.cmsNow.onRaw(({ text, done, gen, src }) => {
+      console.log('[cms-now] raw', { len: (text||'').length, done, gen, src });
+      if (typeof gen === 'number' && gen > currentGen) { currentGen = gen; expectNew = true; }
+      else if (typeof gen === 'number' && gen < currentGen) { return; }
+
+      if (text) {
+        if (expectNew) { chunks = []; content.textContent = ''; expectNew = false; }
+        chunks.push(String(text));
+        streaming = true;
+        dot.style.background = '#22c55e';
+        status.textContent = 'streaming…';
+        scheduleLiveWrite();
+        scheduleIdleFinalize();
+      }
+      if (done) {
+        if (finalizeTimer) clearTimeout(finalizeTimer);
+        finalizePretty();
+      }
+    });
+
+    // Fallback DOM-mirror: show something if raw misses
+    window.cmsNow.onUpdate(({ text, done }) => {
+      if (!text) return;
+      if (!streaming && expectNew) { content.textContent = ''; }
+      content.textContent = text;
+      if (done) status.textContent = 'ready';
+    });
+
+    const prettyBtn = document.createElement('button');
+    prettyBtn.textContent = 'Pretty now';
+    prettyBtn.onclick = () => finalizePretty();
+    document.querySelector('.bar')?.appendChild(prettyBtn);
+
+    const promptEl = document.getElementById('prompt');
+    const sendBtn = document.getElementById('send');
+    function doSend() {
+      const txt = (promptEl.value || '').trim();
+      if (!txt) return;
+      window.cmsNow.sendPrompt(txt);
+      status.textContent = 'sent';
+      setTimeout(() => status.textContent = streaming ? 'streaming…' : 'idle', 800);
+      promptEl.value = '';
+    }
+    sendBtn.onclick = doSend;
+    promptEl.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); doSend(); }
+    });
+  </script>
+</body>
+</html>
+
